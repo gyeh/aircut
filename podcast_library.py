@@ -321,6 +321,9 @@ class Library:
         with self._db(write=True) as con:
             con.execute("UPDATE episodes SET status='queued',stage='Waiting to resume' WHERE status='processing'")
             con.execute("UPDATE episodes SET worker_active=0 WHERE worker_active=1")
+            ready = list(con.execute("SELECT id,audio_path FROM episodes WHERE status='ready'"))
+        for row in ready:
+            self._discard_working_files(row["id"], row["audio_path"])
         self._stop.clear()
         workers = [("feed-poller", self._poll_loop), ("episode-worker", self._work_loop)]
         if self.retention_months:
@@ -510,6 +513,26 @@ class Library:
                 self._expire_episodes()
             except Exception:
                 LOG.exception("Episode retention interrupted")
+
+    def _discard_working_files(self, episode_id, audio_path):
+        directory = self.data_dir / "episodes" / str(episode_id)
+        output = Path(audio_path)
+        try:
+            # Keep the inputs if the recorded output is missing or outside this episode.
+            if output.parent != directory or directory.parent.is_symlink() or directory.is_symlink():
+                return
+            info = output.lstat()
+            if not stat.S_ISREG(info.st_mode) or not info.st_size:
+                return
+            for item in directory.iterdir():
+                if item == output:
+                    continue
+                if stat.S_ISDIR(item.lstat().st_mode):
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
+        except OSError as exc:
+            LOG.warning("Could not clean working files for episode %s: %s", episode_id, exc)
 
     def _clean_deleted_episode(self, episode_id):
         # Serialize cleanup with the worker's claim/release and duplicate requests.
@@ -727,8 +750,10 @@ class Library:
         finally:
             with self._db(write=True) as con:
                 con.execute("UPDATE episodes SET worker_active=0 WHERE id=?", (job["id"],))
-                status = con.execute("SELECT status FROM episodes WHERE id=?", (job["id"],)).fetchone()["status"]
-            if status == "deleting":
+                row = con.execute("SELECT status,audio_path FROM episodes WHERE id=?", (job["id"],)).fetchone()
+            if row["status"] == "ready":
+                self._discard_working_files(job["id"], row["audio_path"])
+            elif row["status"] == "deleting":
                 self._clean_deleted_episode(job["id"])
         return True
 

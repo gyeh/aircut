@@ -31,6 +31,11 @@ Use `./aircut status` to check the server and `./aircut stop` to stop it. Back u
 
 ## Automatic episode retention
 
+Once Aircut saves a processed episode, only the ad-free MP3 stays in its episode
+folder. The transcript and notes stay in the library database. Aircut keeps
+working files for retries until processing succeeds. At startup it also removes
+leftover working files for previously completed episodes with an intact MP3.
+
 Automatic deletion is off by default. Set `PODCAST_RETENTION_MONTHS=2` in the
 project’s `.env` and restart Aircut to remove episodes whose original feed
 publication date is more than two calendar months old (UTC). Use a whole

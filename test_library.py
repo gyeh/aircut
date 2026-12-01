@@ -146,6 +146,48 @@ class LibraryTest(unittest.TestCase):
         self.assertEqual(lib.subscribe(FEED, 0)["id"], feed["id"])
         self.assertEqual(len(lib.list_episodes()), 1)
 
+    def test_retry_keeps_work_until_only_the_published_mp3_is_needed(self):
+        lib = self.library
+        lib.subscribe(FEED, 1)
+        episode, = lib.list_episodes()
+        directory = lib.data_dir / "episodes" / str(episode["id"])
+        cache = directory / "source-test"
+        cache.mkdir(parents=True)
+        (cache / "original.audio").write_bytes(b"original")
+        (cache / "speech.flac").write_bytes(b"speech")
+        (cache / "transcript.json").write_text("[]")
+        (directory / "render.partial").touch()
+        (directory / "linked-directory").symlink_to(lib.data_dir, target_is_directory=True)
+
+        with patch("podcast_processing.process_episode", side_effect=RuntimeError("interrupted render")):
+            lib._work_next()
+        self.assertEqual((cache / "original.audio").read_bytes(), b"original")
+        lib.retry(episode["id"])
+        with patch("podcast_processing.process_episode", side_effect=make_audio):
+            lib._work_next()
+        ready = lib.get_episode(episode["id"])
+        output = Path(ready["audio_path"])
+        self.assertEqual(list(directory.iterdir()), [output])
+        self.assertEqual(output.read_bytes(), b"test audio")
+        self.assertEqual(ready["transcript"], "A transcript")
+
+    def test_start_cleans_ready_episodes_only_when_the_mp3_exists(self):
+        lib = self.library
+        lib.subscribe(FEED, 2)
+        with patch("podcast_processing.process_episode", side_effect=make_audio):
+            lib._work_next()
+            lib._work_next()
+        intact, missing = [Path(row["audio_path"]) for row in lib.list_ready()]
+        for output in (intact, missing):
+            (output.parent / "old-source").mkdir()
+            (output.parent / "old-source" / "original.audio").write_bytes(b"original")
+        missing.unlink()
+        with self.assertLogs("podcast_library", level="WARNING"):
+            lib.start()
+        lib.stop()
+        self.assertEqual(list(intact.parent.iterdir()), [intact])
+        self.assertTrue((missing.parent / "old-source" / "original.audio").is_file())
+
     def test_concurrent_subscriptions_have_one_commit(self):
         barrier = threading.Barrier(2)
 
